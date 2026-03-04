@@ -28,16 +28,14 @@ version = "0.4.0"
 
 [dependencies]
 async-trait = "0.1.88"
-libunftp = "0.21.0"
-opendal = { version = "0.55.0", path = "../../core" }
+libunftp = { path = "../libunftp/", features = ["aws_lc_rs", "prometheus"] }
+opendal = { version = "0.55.0", default-features = false, features = ["executors-tokio", "services-s3", "services-azdls"] }
 tokio = { version = "1.38.0", default-features = false, features = ["io-util"] }
 tokio-util = { version = "0.7.11", features = ["compat"] }
 
 [dev-dependencies]
 anyhow = "1"
-opendal = { version = "0.55.0", path = "../../core", features = [
-  "services-s3",
-] }
+opendal = { version = "0.55.0", default-features = false, features = ["executors-tokio", "services-s3", "services-azdls"] }
 tokio = { version = "1.38.0", default-features = false, features = [
   "io-util",
   "rt-multi-thread",
