@@ -60,9 +60,9 @@
 use std::fmt::Debug;
 use std::path::{Path, PathBuf};
 
-use libunftp::auth::UserDetail;
-use libunftp::storage::{self, Error, StorageBackend};
 use opendal::Operator;
+use unftp_core::auth::UserDetail;
+use unftp_core::storage::{Error, ErrorKind, Fileinfo, Metadata, Result, StorageBackend};
 
 use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
@@ -83,7 +83,7 @@ impl OpendalStorage {
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct OpendalMetadata(opendal::Metadata);
 
-impl storage::Metadata for OpendalMetadata {
+impl Metadata for OpendalMetadata {
     fn len(&self) -> u64 {
         self.0.content_length()
     }
@@ -100,13 +100,10 @@ impl storage::Metadata for OpendalMetadata {
         false
     }
 
-    fn modified(&self) -> storage::Result<std::time::SystemTime> {
+    fn modified(&self) -> Result<std::time::SystemTime> {
         match self.0.last_modified() {
             Some(ts) => Ok(ts.into()),
-            None => Err(Error::new(
-                storage::ErrorKind::LocalError,
-                "no last modified time",
-            )),
+            None => Err(Error::new(ErrorKind::LocalError, "no last modified time")),
         }
     }
 
@@ -121,21 +118,17 @@ impl storage::Metadata for OpendalMetadata {
 
 fn convert_err(err: opendal::Error) -> Error {
     let kind = match err.kind() {
-        opendal::ErrorKind::NotFound => storage::ErrorKind::PermanentFileNotAvailable,
-        opendal::ErrorKind::AlreadyExists => storage::ErrorKind::PermanentFileNotAvailable,
-        opendal::ErrorKind::PermissionDenied => storage::ErrorKind::PermissionDenied,
-        _ => storage::ErrorKind::LocalError,
+        opendal::ErrorKind::NotFound => ErrorKind::PermanentFileNotAvailable,
+        opendal::ErrorKind::AlreadyExists => ErrorKind::PermanentFileNotAvailable,
+        opendal::ErrorKind::PermissionDenied => ErrorKind::PermissionDenied,
+        _ => ErrorKind::LocalError,
     };
     Error::new(kind, err)
 }
 
-fn convert_path(path: &Path) -> storage::Result<&str> {
-    path.to_str().ok_or_else(|| {
-        Error::new(
-            storage::ErrorKind::LocalError,
-            "Path is not a valid UTF-8 string",
-        )
-    })
+fn convert_path(path: &Path) -> Result<&str> {
+    path.to_str()
+        .ok_or_else(|| Error::new(ErrorKind::LocalError, "Path is not a valid UTF-8 string"))
 }
 
 async fn copy_read_write_loop<R, W>(input: &mut R, output: &mut W) -> std::io::Result<u64>
@@ -165,7 +158,7 @@ impl<User: UserDetail> StorageBackend<User> for OpendalStorage {
         &self,
         _: &User,
         path: P,
-    ) -> storage::Result<Self::Metadata> {
+    ) -> Result<Self::Metadata> {
         let metadata = self
             .op
             .stat(convert_path(path.as_ref())?)
@@ -178,9 +171,9 @@ impl<User: UserDetail> StorageBackend<User> for OpendalStorage {
         &self,
         _: &User,
         path: P,
-    ) -> storage::Result<Vec<storage::Fileinfo<PathBuf, Self::Metadata>>>
+    ) -> Result<Vec<Fileinfo<PathBuf, Self::Metadata>>>
     where
-        Self::Metadata: storage::Metadata,
+        Self::Metadata: Metadata,
     {
         let ret = self
             .op
@@ -190,7 +183,7 @@ impl<User: UserDetail> StorageBackend<User> for OpendalStorage {
             .into_iter()
             .map(|x| {
                 let (path, metadata) = x.into_parts();
-                storage::Fileinfo {
+                Fileinfo {
                     path: path.into(),
                     metadata: OpendalMetadata(metadata),
                 }
@@ -204,7 +197,7 @@ impl<User: UserDetail> StorageBackend<User> for OpendalStorage {
         _: &User,
         path: P,
         start_pos: u64,
-    ) -> storage::Result<Box<dyn tokio::io::AsyncRead + Send + Sync + Unpin>> {
+    ) -> Result<Box<dyn tokio::io::AsyncRead + Send + Sync + Unpin>> {
         let reader = self
             .op
             .reader(convert_path(path.as_ref())?)
@@ -226,7 +219,7 @@ impl<User: UserDetail> StorageBackend<User> for OpendalStorage {
         mut input: R,
         path: P,
         _: u64,
-    ) -> storage::Result<u64> {
+    ) -> Result<u64> {
         let mut w = self
             .op
             .writer(convert_path(path.as_ref())?)
@@ -240,15 +233,15 @@ impl<User: UserDetail> StorageBackend<User> for OpendalStorage {
         match (copy_result, shutdown_result) {
             (Ok(len), Ok(())) => Ok(len),
             (Err(copy_err), Ok(())) => Err(Error::new(
-                storage::ErrorKind::LocalError,
+                ErrorKind::LocalError,
                 format!("Failed to copy data: {}", copy_err),
             )),
             (Ok(_), Err(shutdown_err)) => Err(Error::new(
-                storage::ErrorKind::LocalError,
+                ErrorKind::LocalError,
                 format!("Failed to shutdown writer: {}", shutdown_err),
             )),
             (Err(copy_err), Err(shutdown_err)) => Err(Error::new(
-                storage::ErrorKind::LocalError,
+                ErrorKind::LocalError,
                 format!(
                     "Failed to copy data: {} AND failed to shutdown writer: {}",
                     copy_err, shutdown_err
@@ -257,14 +250,14 @@ impl<User: UserDetail> StorageBackend<User> for OpendalStorage {
         }
     }
 
-    async fn del<P: AsRef<Path> + Send + Debug>(&self, _: &User, path: P) -> storage::Result<()> {
+    async fn del<P: AsRef<Path> + Send + Debug>(&self, _: &User, path: P) -> Result<()> {
         self.op
             .delete(convert_path(path.as_ref())?)
             .await
             .map_err(convert_err)
     }
 
-    async fn mkd<P: AsRef<Path> + Send + Debug>(&self, _: &User, path: P) -> storage::Result<()> {
+    async fn mkd<P: AsRef<Path> + Send + Debug>(&self, _: &User, path: P) -> Result<()> {
         let mut path_str = convert_path(path.as_ref())?.to_string();
         if !path_str.ends_with('/') {
             path_str.push('/');
@@ -272,32 +265,26 @@ impl<User: UserDetail> StorageBackend<User> for OpendalStorage {
         self.op.create_dir(&path_str).await.map_err(convert_err)
     }
 
-    async fn rename<P: AsRef<Path> + Send + Debug>(
-        &self,
-        _: &User,
-        from: P,
-        to: P,
-    ) -> storage::Result<()> {
+    async fn rename<P: AsRef<Path> + Send + Debug>(&self, _: &User, from: P, to: P) -> Result<()> {
         let (from, to) = (convert_path(from.as_ref())?, convert_path(to.as_ref())?);
         self.op.rename(from, to).await.map_err(convert_err)
     }
 
-    async fn rmd<P: AsRef<Path> + Send + Debug>(&self, _: &User, path: P) -> storage::Result<()> {
+    async fn rmd<P: AsRef<Path> + Send + Debug>(&self, _: &User, path: P) -> Result<()> {
         self.op
             .remove_all(convert_path(path.as_ref())?)
             .await
             .map_err(convert_err)
     }
 
-    async fn cwd<P: AsRef<Path> + Send + Debug>(&self, _: &User, path: P) -> storage::Result<()> {
+    async fn cwd<P: AsRef<Path> + Send + Debug>(&self, _: &User, path: P) -> Result<()> {
         use opendal::ErrorKind::*;
 
         match self.op.stat(convert_path(path.as_ref())?).await {
             Ok(_) => Ok(()),
-            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Err(Error::new(
-                storage::ErrorKind::PermanentDirectoryNotAvailable,
-                e,
-            )),
+            Err(e) if matches!(e.kind(), NotFound | NotADirectory) => {
+                Err(Error::new(ErrorKind::PermanentDirectoryNotAvailable, e))
+            }
             Err(e) => Err(convert_err(e)),
         }
     }
